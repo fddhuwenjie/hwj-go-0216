@@ -1,0 +1,8 @@
+.git
+.gitignore
+BUG_REPRO.md
+*.log
+coverage.out
+bin/
+dist/
+tmp/
