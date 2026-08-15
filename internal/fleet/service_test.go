@@ -156,3 +156,73 @@ func TestReturnedVehicleDoesNotShareZoneSlice(t *testing.T) {
 		t.Fatalf("caller mutated stored zones: %#v", page)
 	}
 }
+
+// Mutating the returned reservation's PickedUpAt must not affect the service's
+// internal trip state. Otherwise a caller that adjusts the timestamp for display
+// could make the subsequent return fail with "clock moved backwards".
+func TestReturnedReservationPickedUpAtIsIsolated(t *testing.T) {
+	service, clock := newTestService(t)
+	if _, err := service.RegisterVehicle("bike-01", []string{"north"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Reserve("r1", "bike-01", "north"); err != nil {
+		t.Fatal(err)
+	}
+	pickedUp, err := service.Pickup("r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := *pickedUp.PickedUpAt
+	// Caller rewrites the returned timestamp (e.g. to show an estimated time).
+	*pickedUp.PickedUpAt = pickedUp.PickedUpAt.Add(2 * time.Hour)
+	pickedUp.ReservedAt = pickedUp.ReservedAt.Add(2 * time.Hour)
+	pickedUp.ExpiresAt = pickedUp.ExpiresAt.Add(2 * time.Hour)
+
+	clock.Advance(5 * time.Minute)
+	receipt, err := service.Return("r1")
+	if err != nil {
+		t.Fatalf("return after caller mutation failed: %v", err)
+	}
+	// Billing uses the original pickup time and the 5-minute advance, rounded up.
+	if receipt.StartedAt != original {
+		t.Fatalf("receipt StartedAt = %v, want %v", receipt.StartedAt, original)
+	}
+	if receipt.Minutes != 5 || receipt.AmountCents != 175 {
+		t.Fatalf("receipt = %#v, want minutes=5 amount_cents=175", receipt)
+	}
+	// Idempotent return keeps the same isolated receipt.
+	again, err := service.Return("r1")
+	if err != nil {
+		t.Fatalf("idempotent return failed: %v", err)
+	}
+	if again != receipt {
+		t.Fatalf("idempotent receipt changed: %#v != %#v", again, receipt)
+	}
+}
+
+// Picking up the same reservation twice returns independent snapshots whose
+// mutation cannot reach the stored trip state.
+func TestRepeatedPickupSnapshotsAreIsolated(t *testing.T) {
+	service, _ := newTestService(t)
+	if _, err := service.RegisterVehicle("bike-01", []string{"north"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Reserve("r1", "bike-01", "north"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := service.Pickup("r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := service.Pickup("r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.PickedUpAt == second.PickedUpAt {
+		t.Fatalf("repeated pickup shared PickedUpAt pointer")
+	}
+	*first.PickedUpAt = first.PickedUpAt.Add(-time.Hour)
+	if !second.PickedUpAt.Equal(first.PickedUpAt.Add(time.Hour)) {
+		t.Fatalf("mutating first snapshot changed second snapshot")
+	}
+}
