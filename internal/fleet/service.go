@@ -304,10 +304,5 @@ func cloneVehicle(v *Vehicle) Vehicle {
 }
 
 func cloneReservation(r *Reservation) Reservation {
-	copy := *r
-	if r.PickedUpAt != nil {
-		pickedUpAt := *r.PickedUpAt
-		copy.PickedUpAt = &pickedUpAt
-	}
-	return copy
+	return *r
 }
